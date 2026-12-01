@@ -154,7 +154,19 @@ def parse_yaml(text: str) -> dict[str, list[str]]:
     filt_de = df['name'].isin(DE_GROUPS)
     filt_hh = df['platform'].isin(['handheld'])
     filt_critical = df['critical'] == True
-
+    drop_cols = ['description[de]',
+                 'description[es]',
+                 'description[fi]',
+                 'description[fr]',
+                 'description[it]',
+                 'description[ja]',
+                 'description[nl]',
+                 'description[pt_BR]',
+                 'description[ru]',
+                 'description[sv]',
+                 'description[zh_CN]',
+                 ]
+    df.drop(drop_cols, axis=1, inplace=True)
     all_packages = df.loc[~filt_hh]
     all_packages.set_index('name', inplace=True)
     all_packages = all_packages.to_dict(orient='index')
@@ -364,7 +376,7 @@ def cmd_sync(args: list[str] | None = None) -> None:
     print("done")
     data = load_data()
     all_packages = data.get("root_packages")
-    if all_packages is None:
+    if all_packages is None or not bool(all_packages):
         saving = {'metadata': {"upstream_url": "https://raw.githubusercontent.com/CachyOS/cachyos-calamares/cachyos-dev/src/modules/netinstall/netinstall.yaml",
                                'last_synced': '',
                                'last_updated': ''},
