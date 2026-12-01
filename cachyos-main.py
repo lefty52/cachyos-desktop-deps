@@ -167,6 +167,13 @@ def parse_yaml(text: str) -> dict[str, list[str]]:
                  'description[zh_CN]',
                  ]
     df.drop(drop_cols, axis=1, inplace=True)
+    filt_packages_nan = df['packages'].isna() == True
+    packages_nans = df.loc[filt_packages_nan, 'packages']
+    platform_nans = df.loc[filt_packages_nan, 'platform']
+    # print(nans)
+    df.loc[filt_packages_nan, 'packages'] = packages_nans.apply(lambda x: x if isinstance(x, list) else [])
+    df.fillna('N/A', inplace=True)
+
     all_packages = df.loc[~filt_hh]
     all_packages.set_index('name', inplace=True)
     all_packages = all_packages.to_dict(orient='index')
@@ -317,7 +324,7 @@ def _cmd_sync(args: list[str] | None = None) -> None:
     potential_new = sorted(all_upstream - known_non_de)
     for g in potential_new:
         # Only flag groups that actually have packages
-        if upstream_groups.get(g):
+        if upstream_groups.get(g).get('packages'):
             disp = g
             new_des.append(disp)
             # Temporarily add to upstream map so it can be added
@@ -397,9 +404,9 @@ def cmd_sync(args: list[str] | None = None) -> None:
             if isinstance(packages, list):
                 local_pkgs = set(info["packages"])
                 up_raw = (
-                    upstream.get(de_name)
-                    or upstream.get(info["name"])
-                    or upstream_groups.get(info["name"])
+                    upstream.get(de_name).get('packages')
+                    or upstream.get(de_name).get('packages')
+                    or upstream_groups.get(de_name).get('packages')
                 )
 
                 if up_raw is None:
@@ -444,7 +451,7 @@ def cmd_sync(args: list[str] | None = None) -> None:
             potential_new = sorted(all_upstream)
             for g in potential_new:
                 # Only flag groups that actually have packages
-                if upstream_groups.get(g):
+                if upstream_groups.get(g).get('packages'):
                     disp = g
                     new_des.append(disp)
                     # Temporarily add to upstream map so it can be added
@@ -461,7 +468,7 @@ def cmd_sync(args: list[str] | None = None) -> None:
             potential_new = sorted(all_upstream)
             for g in potential_new:
                 # Only flag groups that actually have packages
-                if upstream_groups.get(g):
+                if upstream_groups.get(g).get('packages'):
                     disp = g
                     new_des.append(disp)
                     # Temporarily add to upstream map so it can be added
@@ -476,9 +483,9 @@ def cmd_sync(args: list[str] | None = None) -> None:
             for de_name in list(all_packages.keys()):
                 info = all_packages[de_name]
                 up_pkgs = (
-                        upstream.get(de_name)
-                        or upstream.get(info["name"])
-                        or upstream_groups.get(info["name"])
+                        upstream.get(de_name).get('packages')
+                        or upstream.get(de_name).get('packages')
+                        or upstream_groups.get(de_name).get('packages')
                 )
                 if up_pkgs is not None:
                     overrides = info.get("overrides", {})
