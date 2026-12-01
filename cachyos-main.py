@@ -1,0 +1,1004 @@
+#!/usr/bin/env python3
+"""
+cachyos-de — CachyOS Desktop Environment Dependency Manager
+
+Manage DE/WM package lists by syncing with the official CachyOS Calamares
+installer config (netinstall.yaml) on GitHub. No ISO booting required.
+"""
+
+# from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import textwrap
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+from ruamel.yaml import YAML
+
+yaml = YAML(typ='safe', pure=True)
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+PACKAGES_JSON = SCRIPT_DIR / "packages.json"
+README_MD = SCRIPT_DIR / "README.md"
+
+NETINSTALL_URL = (
+    "https://raw.githubusercontent.com/CachyOS/cachyos-calamares/"
+    "cachyos-dev/src/modules/netinstall/netinstall.yaml"
+)
+
+DISPLAY_NAMES: dict[str, str] = {
+    "KDE-Desktop": "KDE Plasma",
+    "GNOME-Desktop": "GNOME",
+    "Budgie-Desktop": "Budgie",
+    "i3-Window-Manager": "i3wm",
+    "LXDE-Desktop": "LXDE",
+    "LXQT-Desktop": "LXQT",
+    "MATE-Desktop": "MATE",
+}
+
+DE_GROUPS: set[str] = {
+    "KDE-Desktop", "GNOME-Desktop", "Xfce4", "bspwm", "Budgie-Desktop",
+    "Cinnamon", "Cosmic", "i3-Window-Manager", "Hyprland", "Niri",
+    "LXDE-Desktop", "LXQT-Desktop", "MangoWM", "MATE-Desktop", "Openbox",
+    "Qtile", "Sway", "UKUI", "Wayfire",
+}
+
+NON_DE_GROUPS: set[str] = {
+    "CachyOS required (hidden)", "CachyOS Packages", "CachyOS shell configuration",
+    "Base-devel + Common packages", "CPU specific Microcode update packages",
+    "Support for HP Printer/Scanner", "Accessibility Tools",
+    "Printing-Support", "Firefox and language package",
+    "CachyOS kernels (hidden)", "CachyOS kernels (hidden/handheld)",
+    "CachyOS Handhelds",
+}
+
+# ── Helpers ──────────────────────────────────────────────────────────────────
+
+def eprint(*args: Any, **kwargs: Any) -> None:
+    print(*args, file=sys.stderr, **kwargs)
+
+
+def fatal(msg: str) -> None:
+    eprint(f"error: {msg}")
+    sys.exit(1)
+
+
+def load_data() -> dict[str, Any]:
+    if not PACKAGES_JSON.exists():
+        fatal(f"{PACKAGES_JSON} not found. Run reconstruction or create it first.")
+    with open(PACKAGES_JSON) as f:
+        return json.load(f)
+
+
+def save_data(data: dict[str, Any]) -> None:
+    with open(PACKAGES_JSON, "w") as f:
+        json.dump(data, f, indent=2)
+
+
+def _refresh_last_synced(data: dict[str, Any]) -> None:
+    """Stamp the current timestamp into metadata.last_synced."""
+    from datetime import datetime
+
+    data["metadata"]["last_synced"] = datetime.now().isoformat()
+
+
+def display_name(upstream_name: str) -> str:
+    return DISPLAY_NAMES.get(upstream_name, upstream_name)
+
+
+def upstream_name(display_name: str) -> str:
+    rev = {v: k for k, v in DISPLAY_NAMES.items()}
+    return rev.get(display_name, display_name)
+
+
+_NO_COLOR = os.environ.get("NO_COLOR", "") != ""
+
+
+def bold(s: str) -> str:
+    return s if _NO_COLOR else f"\033[1m{s}\033[0m"
+
+
+def green(s: str) -> str:
+    return s if _NO_COLOR else f"\033[92m{s}\033[0m"
+
+
+def red(s: str) -> str:
+    return s if _NO_COLOR else f"\033[91m{s}\033[0m"
+
+
+def yellow(s: str) -> str:
+    return s if _NO_COLOR else f"\033[93m{s}\033[0m"
+
+
+def cyan(s: str) -> str:
+    return s if _NO_COLOR else f"\033[96m{s}\033[0m"
+
+
+# ── YAML Parser ──────────────────────────────────────────────────────────────
+
+def fetch_upstream() -> str | None:
+    """Fetch netinstall.yaml from GitHub. Return text or None on failure."""
+    try:
+        req = urllib.request.Request(NETINSTALL_URL)
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return resp.read().decode("utf-8")
+    except urllib.error.HTTPError as e:
+        eprint(f"HTTP {e.code} fetching upstream: {e.reason}")
+        return None
+    except urllib.error.URLError as e:
+        eprint(f"Network error fetching upstream: {e.reason}")
+        return None
+
+
+def parse_yaml(text: str) -> dict[str, list[str]]:
+    """Parse netinstall.yaml into {group_name: [packages]}.
+
+    Only requires Python stdlib — no PyYAML dependency.
+    """
+    # Flattens nested dictionaries (e.g., skills.primary) and extracts the list under 'employees'
+    # df = pd.json_normalize(
+    #     data,
+    #     record_path=['employees'],  # Path to the list of items
+    #     meta=['department']  # Top-level metadata to include on every row
+    # )
+    data = yaml.load(text)
+    df = pd.json_normalize(data)
+    filt_de = df['name'].isin(DE_GROUPS)
+    filt_hh = df['platform'].isin(['handheld'])
+    filt_critical = df['critical'] == True
+
+    all_packages = df.loc[~filt_hh]
+    all_packages.set_index('name', inplace=True)
+    all_packages = all_packages.to_dict(orient='index')
+    # all_critical = df.loc[~filt_de & ~filt_hh & filt_critical]
+    # all_non_critical = df.loc[~filt_critical]
+    # all_hh = df.loc[filt_hh]
+    # all_de = df.loc[filt_de]
+    # df['groups']
+    # print(all_critical.to_string())
+    # print(all_non_critical.to_string())
+    # print(all_packages)
+    # print(all_de.to_string())
+    # groups: dict[str, list[str]] = {}
+
+    # entries = re.split(r"\n(?=- name: \")", text)
+    # for entry in entries:
+    #     m = re.match(r'- name: "([^"]+)"', entry)
+    #     if not m:
+    #         continue
+    #     name = m.group(1)
+    #     pkgs = re.findall(r"^[ ]{4,}- (\S+)", entry, re.MULTILINE)
+    #     pkgs = sorted(set(p for p in pkgs if ":" not in p))
+    #     groups[name] = pkgs
+
+    return all_packages
+
+
+# ── Commands ─────────────────────────────────────────────────────────────────
+
+def cmd_list() -> None:
+    """List all tracked desktop environments with package counts."""
+    data = load_data()
+    des = data["desktop_environments"]
+    print(f"{bold('Desktop Environment')}  {bold('Packages')}")
+    print("-" * 40)
+    for name in sorted(des.keys()):
+        cnt = len(des[name]["packages"])
+        print(f"  {name:<24}  {cnt}")
+
+
+def cmd_show(de_name: str) -> None:
+    """Show packages for a specific DE."""
+    data = load_data()
+    des = data["desktop_environments"]
+    # Case-insensitive fuzzy match
+    matched = _match_de(de_name, des)
+    if not matched:
+        fatal(f"Unknown DE: {de_name}")
+    print(f"\n{bold(matched)}:")
+    for pkg in des[matched]["packages"]:
+        print(f"    {pkg}")
+    print(f"\n  Total: {len(des[matched]['packages'])} packages")
+
+
+def cmd_search(pkg: str) -> None:
+    """Search for a package across all DEs."""
+    data = load_data()
+    des = data["desktop_environments"]
+    found = []
+    for name, info in sorted(des.items()):
+        if pkg in info["packages"]:
+            found.append(name)
+    if found:
+        print(f"'{pkg}' found in:")
+        for de in found:
+            print(f"    {de}")
+    else:
+        print(f"'{pkg}' not found in any DE.")
+
+
+def _cmd_sync(args: list[str] | None = None) -> None:
+    """Fetch upstream, diff against local, and optionally update.
+
+    Flags:
+      --yes, -y   Apply upstream updates without prompting (for CI).
+    """
+    args = args or []
+    auto_yes = "--yes" in args or "-y" in args
+
+    data = load_data()
+    des = data["desktop_environments"]
+
+    print(f"Fetching from upstream... ", end="", flush=True)
+    yaml_text = fetch_upstream()
+    if yaml_text is None:
+        fatal("Failed to fetch upstream. Check your connection.")
+    upstream_groups = parse_yaml(yaml_text)
+    print("done")
+
+    # Build display-name → upstream packages map for DE groups only
+    upstream: dict[str, list[str]] = {}
+    for ug_name, ug_pkgs in upstream_groups.items():
+        upstream[ug_name] = ug_pkgs
+
+    has_changes = False
+    removed_de: list[str] = []
+    for de_name in sorted(des.keys()):
+        info = des[de_name]
+        local_pkgs = set(info["packages"])
+
+        up_raw = (
+            upstream.get(de_name)
+            or upstream.get(info["name"])
+            or upstream_groups.get(info["name"])
+        )
+
+        if up_raw is None:
+            has_changes = True
+            removed_de.append(de_name)
+            print(f"\n{bold(de_name)}: {red('removed from upstream')}")
+            continue
+
+        up_pkgs = set(up_raw)
+        overrides = info.get("overrides", {})
+        up_pkgs = (up_pkgs - set(overrides.get("remove", []))) | set(overrides.get("add", []))
+        added = sorted(up_pkgs - local_pkgs)
+        removed = sorted(local_pkgs - up_pkgs)
+
+        if not added and not removed:
+            continue
+
+        has_changes = True
+        print(f"\n{bold(de_name)}:")
+        if added:
+            for p in added:
+                print(f"  {green('+')} {p}")
+        if removed:
+            for p in removed:
+                print(f"  {red('-')} {p}")
+
+    if not has_changes:
+        print(f"\n{green('All DEs are up to date.')}")
+        if "--no-commit" in args:
+            return
+        _refresh_last_synced(data)
+        save_data(data)
+        return
+
+    # Detect new DEs in upstream we don't track
+    tracked_upstream = set(i["name"] for i in des.values())
+    new_des = sorted(
+        ug for ug in DE_GROUPS
+        if ug not in tracked_upstream and ug in upstream_groups
+    )
+    # Also detect unknown groups that look like DEs
+    all_upstream = set(upstream_groups.keys())
+    known_non_de = NON_DE_GROUPS | DE_GROUPS | tracked_upstream
+    potential_new = sorted(all_upstream - known_non_de)
+    for g in potential_new:
+        # Only flag groups that actually have packages
+        if upstream_groups.get(g):
+            disp = g
+            new_des.append(disp)
+            # Temporarily add to upstream map so it can be added
+            upstream[disp] = upstream_groups[g]
+    if new_des:
+        print(f"\n{yellow('New DEs available upstream:')}")
+        for de in new_des:
+            cnt = len(upstream[de])
+            print(f"  {cyan('+')} {de} ({cnt} packages)")
+
+    if auto_yes:
+        answer = "y"
+    else:
+        answer = input(f"\n{bold('Apply upstream updates?')} [y/N] ").strip().lower()
+    if answer not in ("y", "yes"):
+        print("Cancelled.")
+        return
+
+    for de_name in list(des.keys()):
+        info = des[de_name]
+        up_pkgs = (
+            upstream.get(de_name)
+            or upstream.get(info["name"])
+            or upstream_groups.get(info["name"])
+        )
+        if up_pkgs is not None:
+            overrides = info.get("overrides", {})
+            up_pkgs = (set(up_pkgs) - set(overrides.get("remove", []))) | set(overrides.get("add", []))
+            info["packages"] = sorted(up_pkgs)
+
+    # Add new DEs
+    for de_name in new_des:
+        up_name = upstream_name(de_name)
+        des[de_name] = {
+            "name": up_name,
+            "packages": sorted(upstream[de_name]),
+        }
+
+    _refresh_last_synced(data)
+    save_data(data)
+    print(f"\n{green('Updated.')} Run '{bold('cachyos-de readme')}' to regenerate README.md.")
+
+def cmd_sync(args: list[str] | None = None) -> None:
+    """Fetch upstream, diff against local, and optionally update.
+
+    Flags:
+      --yes, -y   Apply upstream updates without prompting (for CI).
+    """
+    print(f"Fetching from upstream... ", end="", flush=True)
+    yaml_text = fetch_upstream()
+    if yaml_text is None:
+        fatal("Failed to fetch upstream. Check your connection.")
+    # yaml = YAML(typ='safe', pure=True)
+    # yaml.load(yaml_text)
+    upstream_groups = parse_yaml(yaml_text)
+    print("done")
+    data = load_data()
+    all_packages = data.get("root_packages")
+    if all_packages is None:
+        saving = {'metadata': {"upstream_url": "https://raw.githubusercontent.com/CachyOS/cachyos-calamares/cachyos-dev/src/modules/netinstall/netinstall.yaml",
+                               'last_synced': '',
+                               'last_updated': ''},
+                  'root_packages': upstream_groups}
+        _refresh_last_synced(saving)
+        save_data(saving)
+    else:
+        upstream: dict[str, list[str]] = {}
+        for ug_name, ug_pkgs in upstream_groups.items():
+            upstream[ug_name] = ug_pkgs
+
+        # Build display-name → upstream packages map for DE groups only
+        has_changes = False
+        removed_de: list[str] = []
+        for de_name in sorted(all_packages.keys()):
+            info = all_packages[de_name]
+            packages = info["packages"]
+            if isinstance(packages, list):
+                local_pkgs = set(info["packages"])
+                up_raw = (
+                    upstream.get(de_name)
+                    or upstream.get(info["name"])
+                    or upstream_groups.get(info["name"])
+                )
+
+                if up_raw is None:
+                    has_changes = True
+                    removed_de.append(de_name)
+                    print(f"\n{bold(de_name)}: {red('removed from upstream')}")
+                    continue
+
+                up_pkgs = set(up_raw)
+                overrides = info.get("overrides", {})
+                up_pkgs = (up_pkgs - set(overrides.get("remove", []))) | set(overrides.get("add", []))
+                added = sorted(up_pkgs - local_pkgs)
+                removed = sorted(local_pkgs - up_pkgs)
+
+                if not added and not removed:
+                    continue
+
+                has_changes = True
+                print(f"\n{bold(de_name)}:")
+                if added:
+                    for p in added:
+                        print(f"  {green('+')} {p}")
+                if removed:
+                    for p in removed:
+                        print(f"  {red('-')} {p}")
+
+            if not has_changes:
+                print(f"\n{green('All DEs are up to date.')}")
+                if "--no-commit" in args:
+                    return
+                _refresh_last_synced(data)
+                save_data(data)
+                return
+            # Detect new DEs in upstream we don't track
+            tracked_upstream = set(k for k, v in all_packages.items())
+            new_des = sorted(
+                ug for ug in DE_GROUPS
+                if ug not in tracked_upstream and ug in upstream_groups
+            )
+            # Also detect unknown groups that look like DEs
+            all_upstream = set(upstream_groups.keys())
+            potential_new = sorted(all_upstream)
+            for g in potential_new:
+                # Only flag groups that actually have packages
+                if upstream_groups.get(g):
+                    disp = g
+                    new_des.append(disp)
+                    # Temporarily add to upstream map so it can be added
+                    upstream[disp] = upstream_groups[g]
+
+            # Detect new DEs in upstream we don't track
+            tracked_upstream = set(k for k, v in all_packages.items())
+            new_des = sorted(
+                ug for ug in DE_GROUPS
+                if ug not in tracked_upstream and ug in upstream_groups
+            )
+            # Also detect unknown groups that look like DEs
+            all_upstream = set(upstream_groups.keys())
+            potential_new = sorted(all_upstream)
+            for g in potential_new:
+                # Only flag groups that actually have packages
+                if upstream_groups.get(g):
+                    disp = g
+                    new_des.append(disp)
+                    # Temporarily add to upstream map so it can be added
+                    upstream[disp] = upstream_groups[g]
+            if new_des:
+                print(f"\n{yellow('New DEs available upstream:')}")
+                for de in new_des:
+                    cnt = len(upstream[de])
+                    print(f"  {cyan('+')} {de} ({cnt} packages)")
+
+
+            for de_name in list(all_packages.keys()):
+                info = all_packages[de_name]
+                up_pkgs = (
+                        upstream.get(de_name)
+                        or upstream.get(info["name"])
+                        or upstream_groups.get(info["name"])
+                )
+                if up_pkgs is not None:
+                    overrides = info.get("overrides", {})
+                    up_pkgs = (set(up_pkgs) - set(overrides.get("remove", []))) | set(overrides.get("add", []))
+                    info["packages"] = sorted(up_pkgs)
+
+            # Add new DEs
+            for de_name in new_des:
+                up_name = upstream_name(de_name)
+                all_packages[de_name] = {
+                    "name": up_name,
+                    "packages": sorted(upstream[de_name]),
+                }
+
+            _refresh_last_synced(data)
+            save_data(data)
+            print(f"\n{green('Updated.')} Run '{bold('cachyos-de readme')}' to regenerate README.md.")
+
+def cmd_diff(args: list[str]) -> None:
+    """Show diff between local and upstream for one or all DEs."""
+    data = load_data()
+    des = data["desktop_environments"]
+
+    yaml_text = fetch_upstream()
+    if yaml_text is None:
+        fatal("Failed to fetch upstream.")
+    upstream_groups = parse_yaml(yaml_text)
+
+    target_des: list[str] = []
+    if args:
+        matched = _match_de(args[0], des)
+        if not matched:
+            fatal(f"Unknown DE: {args[0]}")
+        target_des = [matched]
+    else:
+        target_des = sorted(des.keys())
+
+    for de_name in target_des:
+        info = des[de_name]
+        up_name = info["name"]
+        up_pkgs = set(upstream_groups.get(up_name, []))
+        overrides = info.get("overrides", {})
+        up_pkgs = (up_pkgs - set(overrides.get("remove", []))) | set(overrides.get("add", []))
+        local_pkgs = set(info["packages"])
+
+        added = sorted(up_pkgs - local_pkgs)
+        removed = sorted(local_pkgs - up_pkgs)
+
+        if not added and not removed:
+            print(f"{bold(de_name)}: {green('up to date')}")
+            continue
+
+        print(f"\n{bold(de_name)}:")
+        if added:
+            print(f"  {green('+')} added in upstream:")
+            for p in added:
+                print(f"      {p}")
+        if removed:
+            print(f"  {red('-')} removed from upstream:")
+            for p in removed:
+                print(f"      {p}")
+
+
+def cmd_update(args: list[str]) -> None:
+    """Apply upstream updates to local data."""
+    data = load_data()
+    des = data["desktop_environments"]
+
+    yaml_text = fetch_upstream()
+    if yaml_text is None:
+        fatal("Failed to fetch upstream.")
+    upstream_groups = parse_yaml(yaml_text)
+
+    target_des: list[str] = []
+    if args:
+        matched = _match_de(args[0], des)
+        if not matched:
+            fatal(f"Unknown DE: {args[0]}")
+        target_des = [matched]
+    else:
+        target_des = sorted(des.keys())
+
+    updated = []
+    for de_name in target_des:
+        info = des[de_name]
+        up_name = info["name"]
+        up_pkgs = upstream_groups.get(up_name)
+        if up_pkgs is None:
+            eprint(f"Warning: {de_name} not found upstream, skipping.")
+            continue
+        old = set(info["packages"])
+        new = set(up_pkgs)
+        if old != new:
+            info["packages"] = sorted(up_pkgs)
+            updated.append(de_name)
+
+    if updated:
+        _refresh_last_synced(data)
+        save_data(data)
+        for de in updated:
+            print(f"  {green('✓')} {de} updated")
+        print(f"\nRun '{bold('cachyos-de readme')}' to regenerate README.md.")
+    else:
+        _refresh_last_synced(data)
+        save_data(data)
+        print(f"{green('All selected DEs are already up to date.')}")
+
+
+ARCH_DBS = [
+    ("core", "https://geo.mirror.pkgbuild.com/core/os/x86_64/core.db"),
+    ("extra", "https://geo.mirror.pkgbuild.com/extra/os/x86_64/extra.db"),
+]
+CACHYOS_DB_URL = "https://cdn.cachyos.org/repo/x86_64/cachyos/cachyos.db"
+AUR_RPC_URL = "https://aur.archlinux.org/rpc/v5/info"
+
+
+def _download(url: str) -> bytes | None:
+    try:
+        req = urllib.request.Request(
+            url,
+            headers={"User-Agent": "cachyos-de/1.0 (repo maintenance tool)"},
+        )
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            return resp.read()
+    except Exception as e:  # noqa: BLE001
+        eprint(f"  failed to fetch {url}: {e}")
+        return None
+
+
+def _parse_repo_db(tar_bytes: bytes) -> tuple[set[str], set[str]]:
+    """Extract package names and group names from a pacman repo .db (zstd tar).
+
+    Decompresses with the zstd CLI, then reads each package's desc file.
+    Returns (package_names, group_names).
+    """
+    import io
+    import tarfile
+
+    proc = subprocess.run(
+        ["zstd", "-d", "-c"],
+        input=tar_bytes,
+        capture_output=True,
+    )
+    if proc.returncode != 0:
+        return set(), set()
+
+    names: set[str] = set()
+    groups: set[str] = set()
+    try:
+        with tarfile.open(fileobj=io.BytesIO(proc.stdout), mode="r:") as tf:
+            for member in tf.getmembers():
+                if not member.name.endswith("/desc"):
+                    continue
+                try:
+                    content = tf.extractfile(member).read().decode()
+                except Exception:  # noqa: BLE001
+                    continue
+                section = None
+                for line in content.split("\n"):
+                    line = line.strip()
+                    if line.startswith("%") and line.endswith("%"):
+                        section = line.strip("%").upper()
+                    elif line and section == "NAME":
+                        names.add(line)
+                    elif line and section == "GROUPS":
+                        groups.add(line)
+    except Exception as e:  # noqa: BLE001
+        eprint(f"  failed to parse repo db: {e}")
+
+    return names, groups
+
+
+def _aur_packages(pkgs: list[str]) -> set[str]:
+    """Query the AUR RPC API (batch) for package existence."""
+    found: set[str] = set()
+    for i in range(0, len(pkgs), 50):
+        batch = pkgs[i:i + 50]
+        url = AUR_RPC_URL + "?" + "&".join(f"arg[]={p}" for p in batch)
+        data = _download(url)
+        if not data:
+            continue
+        try:
+            obj = json.loads(data)
+            for r in obj.get("results", []):
+                found.add(r.get("Name", ""))
+        except Exception:  # noqa: BLE001
+            continue
+    return found
+
+
+def cmd_check(args: list[str] | None = None) -> None:
+    """Check if packages still exist in repositories.
+
+    Uses pacman if available; otherwise falls back to online mode
+    (Arch + CachyOS repo DBs and the AUR API), so it works on any distro.
+    """
+    args = args or []
+    data = load_data()
+    des = data["desktop_environments"]
+
+    all_pkgs: set[str] = set()
+    for info in des.values():
+        all_pkgs.update(info["packages"])
+
+    total = len(all_pkgs)
+
+    # Detect pacman availability
+    has_pacman = shutil.which("pacman") is not None
+
+    if has_pacman and "--online" not in args:
+        _check_with_pacman(all_pkgs, des)
+        return
+
+    if not has_pacman and "--online" not in args:
+        print(f"{yellow('pacman not found — using online mode.')}")
+
+    _check_online(all_pkgs, des)
+
+
+def _check_with_pacman(all_pkgs: set[str], des: dict) -> None:
+    print(f"Checking {len(all_pkgs)} unique packages against pacman...")
+
+    all_sorted = sorted(all_pkgs)
+    batch_size = 50
+
+    # Step 1: check regular repos with pacman -Si
+    in_repos: set[str] = set()
+    for i in range(0, len(all_sorted), batch_size):
+        batch = all_sorted[i:i + batch_size]
+        result = subprocess.run(
+            ["pacman", "-Si"] + batch,
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode == 0:
+            in_repos.update(batch)
+        else:
+            for line in result.stdout.split("\n"):
+                m = re.match(r"^Name\s*:\s*(\S+)", line)
+                if m:
+                    in_repos.add(m.group(1))
+
+    unresolved = sorted(all_pkgs - in_repos)
+
+    # Step 2: check if unresolved are package groups
+    groups: set[str] = set()
+    still_unresolved: list[str] = []
+    for pkg in unresolved:
+        result = subprocess.run(
+            ["pacman", "-Sg", pkg],
+            capture_output=True, text=True,
+        )
+        if result.returncode == 0 and result.stdout.strip():
+            groups.add(pkg)
+        else:
+            still_unresolved.append(pkg)
+
+    # Step 3: try AUR check via yay/paru if available
+    aur_tool = None
+    for tool in ["yay", "paru"]:
+        try:
+            subprocess.run([tool, "--version"], capture_output=True, check=True)
+            aur_tool = tool
+            break
+        except FileNotFoundError:
+            continue
+
+    in_aur: set[str] = set()
+    if aur_tool and still_unresolved:
+        for i in range(0, len(still_unresolved), batch_size):
+            batch = still_unresolved[i:i + batch_size]
+            result = subprocess.run(
+                [aur_tool, "-Si"] + batch,
+                capture_output=True, text=True,
+            )
+            if result.returncode == 0:
+                in_aur.update(batch)
+            else:
+                for line in result.stdout.split("\n"):
+                    m = re.match(r"^Name\s*:\s*(\S+)", line)
+                    if m:
+                        in_aur.add(m.group(1))
+
+    truly_missing = sorted(set(still_unresolved) - in_aur)
+
+    _report_check(all_pkgs, des, groups, in_aur, truly_missing)
+
+
+def _check_online(all_pkgs: set[str], des: dict) -> None:
+    print(f"Checking {len(all_pkgs)} unique packages (online mode)...")
+
+    # Load Arch official package/group names from core + extra DBs
+    print("  Downloading Arch repo databases...")
+    arch_names: set[str] = set()
+    arch_groups: set[str] = set()
+    for repo_name, url in ARCH_DBS:
+        data = _download(url)
+        if data is None:
+            continue
+        names, groups = _parse_repo_db(data)
+        arch_names |= names
+        arch_groups |= groups
+        print(f"    {repo_name}: {len(names)} packages")
+
+    # Load CachyOS package names
+    print("  Downloading CachyOS repo database...")
+    cachyos_names: set[str] = set()
+    data = _download(CACHYOS_DB_URL)
+    if data is not None:
+        cachyos_names, _ = _parse_repo_db(data)
+        print(f"    cachyos: {len(cachyos_names)} packages")
+
+    all_repos = arch_names | cachyos_names
+    unresolved = sorted(all_pkgs - all_repos)
+
+    # Groups
+    groups = sorted(p for p in unresolved if p in arch_groups)
+    still_unresolved = [p for p in unresolved if p not in arch_groups]
+
+    # AUR
+    print("  Checking AUR...")
+    in_aur = _aur_packages(still_unresolved) if still_unresolved else set()
+    truly_missing = sorted(set(still_unresolved) - in_aur)
+
+    _report_check(all_pkgs, des, groups, in_aur, truly_missing)
+
+
+def _report_check(all_pkgs: set[str], des: dict, groups: list, in_aur: set[str], truly_missing: list) -> None:
+    # Report
+    if groups:
+        print(f"\n{yellow('Package groups:')}")
+        for pkg in sorted(groups):
+            des_list = ", ".join(sorted(de for de, info in des.items() if pkg in info["packages"]))
+            print(f"  {pkg:40} ({des_list})")
+
+    if in_aur:
+        print(f"\n{yellow('AUR packages:')}")
+        for pkg in sorted(in_aur):
+            des_list = ", ".join(sorted(de for de, info in des.items() if pkg in info["packages"]))
+            print(f"  {pkg:40} ({des_list})")
+
+    if truly_missing:
+        print(f"\n{red('Not found in repos, groups, or AUR:')}")
+        for pkg in truly_missing:
+            des_list = ", ".join(sorted(de for de, info in des.items() if pkg in info["packages"]))
+            print(f"  {pkg:40} ({des_list})")
+        sys.exit(1)
+
+    if not groups and not in_aur and not truly_missing:
+        print(f"\n{green('All packages found in repositories.')}")
+
+
+def cmd_readme() -> None:
+    """Regenerate README.md from packages.json."""
+    data = load_data()
+    des = data["desktop_environments"]
+
+    from datetime import datetime
+
+    meta = data["metadata"]
+    raw = meta.get("last_synced")
+    if raw:
+        dt = datetime.fromisoformat(raw)
+        last_synced = dt.strftime("%B %d, %Y")
+    else:
+        last_synced = "Never"
+
+    lines = [
+        "# CachyOS Desktop Environment Dependencies",
+        f"> **Last verified: {last_synced}** - Updates when changed.",
+        "",
+        "",
+        f"[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)",
+        "",
+        "Package lists for every Desktop Environment from the latest CachyOS installer config.",
+        "",
+        "**Usage:**",
+        "- `sudo pacman -S --needed <packages>` — Install a DE's dependencies (skips already-installed).",
+        "- `sudo pacman -Rns <packages>` — Remove a DE's packages and their unused dependencies.",
+        "<hr>",
+        "",
+    ]
+
+    for de_name in sorted(des.keys()):
+        packages = des[de_name]["packages"]
+        lines.append(f"## {de_name}:")
+        lines.append("```")
+        lines.append(f"sudo pacman -S {' '.join(packages)}")
+        lines.append("```")
+        lines.append("")
+
+    lines.append("## Contributing")
+    lines.append("")
+    lines.append("See [CONTRIBUTING.md](CONTRIBUTING.md) for how to report issues, submit changes, and understand the repo structure.")
+
+    with open(README_MD, "w") as f:
+        f.write("\n".join(lines))
+
+    print(f"{green('README.md regenerated.')}")
+
+
+def _require_pacman() -> None:
+    """Exit with a clear message if pacman is not available."""
+    try:
+        subprocess.run(["pacman", "--version"], capture_output=True, check=True)
+    except FileNotFoundError:
+        fatal("pacman not found. This command requires Arch/CachyOS with pacman installed.")
+
+
+def cmd_install(de_name: str) -> None:
+    """Install all packages for a DE."""
+    _require_pacman()
+    data = load_data()
+    matched = _match_de(de_name, data["desktop_environments"])
+    if not matched:
+        fatal(f"Unknown DE: {de_name}")
+    packages = data["desktop_environments"][matched]["packages"]
+    print(f"Installing {len(packages)} packages for {bold(matched)}...")
+    cmd = ["sudo", "pacman", "-S", "--needed", "--noconfirm"] + packages
+    result = subprocess.run(cmd)
+    if result.returncode == 0:
+        print(f"\n{green('Installation complete.')}")
+    else:
+        eprint(f"\n{red('Installation encountered errors.')}")
+
+
+def cmd_remove(de_name: str) -> None:
+    """Remove all packages for a DE."""
+    _require_pacman()
+    data = load_data()
+    matched = _match_de(de_name, data["desktop_environments"])
+    if not matched:
+        fatal(f"Unknown DE: {matched}")
+    packages = data["desktop_environments"][matched]["packages"]
+    print(f"Removing {len(packages)} packages for {bold(matched)}...")
+    answer = input(f"Are you sure? This will remove all listed packages (y/N) ").strip().lower()
+    if answer not in ("y", "yes"):
+        print("Cancelled.")
+        return
+    cmd = ["sudo", "pacman", "-Rns", "--noconfirm"] + packages
+    result = subprocess.run(cmd)
+    if result.returncode == 0:
+        print(f"\n{green('Removal complete.')}")
+    else:
+        eprint(f"\n{red('Removal encountered errors.')}")
+
+cmd_sync()
+# ── Matching ─────────────────────────────────────────────────────────────────
+#
+# def _match_de(name: str, des: dict) -> str | None:
+#     """Case-insensitive prefix/suffix/fuzzy match a DE name."""
+#     name_lower = name.lower().replace("-", "").replace(" ", "")
+#     for de in des:
+#         de_clean = de.lower().replace("-", "").replace(" ", "")
+#         if de_clean == name_lower:
+#             return de
+#     for de in des:
+#         if name_lower in de.lower():
+#             return de
+#     return None
+#
+#
+# # ── Main ─────────────────────────────────────────────────────────────────────
+#
+# def print_usage() -> None:
+#     print(textwrap.dedent("""\
+#     Usage: cachyos-de <command> [args]
+#
+#     Commands (work on any distro):
+#       sync                  Fetch upstream, diff, and update local data
+#       list                  List all tracked DEs with package counts
+#       show <de>             Show packages for a DE
+#       search <package>      Find which DEs include a package
+#       diff [de]             Show diff between local and upstream
+#       update [de]           Apply upstream updates to local data
+#       readme                Regenerate README.md from packages.json
+#
+#     Commands (require Arch/CachyOS with pacman):
+#       install <de>          Install a DE's packages (alias: i)
+#       remove <de>           Remove a DE's packages (alias: rm)
+#
+#     Notes:
+#       check runs online automatically when pacman is unavailable
+#       (uses Arch + CachyOS repo DBs and the AUR API). Force it with
+#       'check --online'.
+#     """))
+#
+#
+# COMMANDS: dict[str, Any] = {
+#     "sync": cmd_sync,
+#     "list": cmd_list,
+#     "show": cmd_show,
+#     "search": cmd_search,
+#     "diff": cmd_diff,
+#     "update": cmd_update,
+#     "check": cmd_check,
+#     "readme": cmd_readme,
+#     "install": cmd_install,
+#     "i": cmd_install,
+#     "remove": cmd_remove,
+#     "rm": cmd_remove,
+# }
+#
+#
+# def main() -> None:
+#     if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help", "help"):
+#         print_usage()
+#         return
+#
+#     cmd = sys.argv[1]
+#     args = sys.argv[2:]
+#
+#     handler = COMMANDS.get(cmd)
+#     if handler is None:
+#         fatal(f"Unknown command: {cmd}\nRun 'cachyos-de --help' for usage.")
+#
+#     needs_de = (cmd_show, cmd_install, cmd_remove)
+#     needs_arg = (cmd_search,)
+#
+#     if handler in needs_de:
+#         if not args:
+#             fatal(f"'{cmd}' requires a DE name argument.")
+#         handler(args[0])
+#     elif handler in needs_arg:
+#         if not args:
+#             fatal(f"'{cmd}' requires an argument.")
+#         handler(args[0])
+#     elif handler in (cmd_diff, cmd_update, cmd_sync, cmd_check):
+#         handler(args)
+#     else:
+#         handler()
+#
+#
+# if __name__ == "__main__":
+#     main()
