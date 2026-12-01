@@ -490,15 +490,19 @@ def cmd_sync(args: list[str] | None = None) -> None:
                 if up_pkgs is not None:
                     overrides = info.get("overrides", {})
                     up_pkgs = (set(up_pkgs) - set(overrides.get("remove", []))) | set(overrides.get("add", []))
+                    # print(ug_pkgs)
                     info["packages"] = sorted(up_pkgs)
 
             # Add new DEs
-            for de_name in new_des:
-                up_name = upstream_name(de_name)
-                all_packages[de_name] = {
-                    "name": up_name,
-                    "packages": sorted(upstream[de_name]),
-                }
+            # for de_name in new_des:
+            #     up_name = upstream_name(de_name)
+            #     print(up_name)
+            #     print(upstream[de_name])
+            #     print(all_packages[de_name])
+            #     # all_packages[de_name] = {
+            #     #     "name": up_name,
+            #     #     "packages": sorted(upstream[de_name]),
+            #     # }
 
             _refresh_last_synced(data)
             save_data(data)
