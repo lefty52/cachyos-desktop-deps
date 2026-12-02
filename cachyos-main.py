@@ -476,7 +476,7 @@ def cmd_sync(args: list[str] | None = None) -> None:
             if new_des:
                 print(f"\n{yellow('New DEs available upstream:')}")
                 for de in new_des:
-                    cnt = len(upstream[de])
+                    cnt = len(upstream[de].get('packages'))
                     print(f"  {cyan('+')} {de} ({cnt} packages)")
 
 
