@@ -15,10 +15,24 @@ import sys
 import urllib.error
 import urllib.request
 from pathlib import Path
+from pprint import pprint
 from typing import Any
 
 import pandas as pd
 from ruamel.yaml import YAML
+key_groups = ['critical','de','non_critical']
+drop_cols = ['description[de]',
+             'description[es]',
+             'description[fi]',
+             'description[fr]',
+             'description[it]',
+             'description[ja]',
+             'description[nl]',
+             'description[pt_BR]',
+             'description[ru]',
+             'description[sv]',
+             'description[zh_CN]',
+             ]
 
 yaml = YAML(typ='safe', pure=True)
 
@@ -30,8 +44,15 @@ NETINSTALL_URL = (
     "https://raw.githubusercontent.com/CachyOS/cachyos-calamares/"
     "cachyos-dev/src/modules/netinstall/netinstall.yaml"
 )
+saving_template = {'metadata': {"upstream_url": NETINSTALL_URL,
+                                   'last_synced': '',
+                                   'last_updated': ''},
+                   'critical': {},
+                   'de': {},
+                   'non_critical': {},
+                   }
 
-DISPLAY_NAMES: dict[str, str] = {
+DE_DISPLAY_NAMES: dict[str, str] = {
     "KDE-Desktop": "KDE Plasma",
     "GNOME-Desktop": "GNOME",
     "Budgie-Desktop": "Budgie",
@@ -87,8 +108,8 @@ def _refresh_last_synced(data: dict[str, Any]) -> None:
     data["metadata"]["last_synced"] = datetime.now().isoformat()
 
 
-# def display_name(upstream_name: str) -> str:
-#     return DISPLAY_NAMES.get(upstream_name, upstream_name)
+def display_name(upstream_name: str) -> str:
+    return DE_DISPLAY_NAMES.get(upstream_name, upstream_name)
 
 
 # def upstream_name(display_name: str) -> str:
@@ -134,50 +155,52 @@ def fetch_upstream() -> str | None:
         eprint(f"Network error fetching upstream: {e.reason}")
         return None
 
+def df_to_idx_dict(df):
+    new_df = pd.DataFrame(df)
+    new_df.set_index('name', inplace=True)
+    packages = new_df.to_dict(orient='index')
+    return packages
 
-def parse_yaml(text: str) -> dict[str, list[str]]:
+def parse_yaml(text: str):
     """Parse netinstall.yaml into {group_name: [packages]}.
 
     Only requires Python stdlib — no PyYAML dependency.
     """
     data = yaml.load(text)
     df = pd.json_normalize(data)
-    # filt_de = df['name'].isin(DE_GROUPS)
-    filt_hh = df['platform'].isin(['handheld'])
-    # filt_critical = df['critical'] == True
-    drop_cols = ['description[de]',
-                 'description[es]',
-                 'description[fi]',
-                 'description[fr]',
-                 'description[it]',
-                 'description[ja]',
-                 'description[nl]',
-                 'description[pt_BR]',
-                 'description[ru]',
-                 'description[sv]',
-                 'description[zh_CN]',
-                 ]
     df.drop(drop_cols, axis=1, inplace=True)
+
     filt_packages_nan = df['packages'].isna() == True
     packages_nans = df.loc[filt_packages_nan, 'packages']
-    # platform_nans = df.loc[filt_packages_nan, 'platform']
-    # print(nans)
     df.loc[filt_packages_nan, 'packages'] = packages_nans.apply(lambda x: x if isinstance(x, list) else [])
+    # platform_nans = df.loc[filt_packages_nan, 'platform']
+
     df.fillna('N/A', inplace=True)
 
-    all_packages = df.loc[~filt_hh]
-    all_packages.set_index('name', inplace=True)
-    all_packages = all_packages.to_dict(orient='index')
-    # all_critical = df.loc[~filt_de & ~filt_hh & filt_critical]
-    # all_non_critical = df.loc[~filt_critical]
-    # all_hh = df.loc[filt_hh]
-    # all_de = df.loc[filt_de]
-    # df['groups']
+    filt_de = df['name'].isin(DE_GROUPS)
+    filt_hh = df['platform'].isin(['handheld'])
+    filt_critical = df['critical'] == True
+
+    all_critical = df.loc[~filt_de & ~filt_hh & filt_critical]
+    all_critical = df_to_idx_dict(all_critical)
+
+    all_non_critical = df.loc[~filt_critical]
+    all_non_critical = df_to_idx_dict(all_non_critical)
+
+    all_de = df.loc[filt_de]
+    all_de = df_to_idx_dict(all_de)
+
+    for ug_name, local_name in DE_DISPLAY_NAMES.items():
+        rename = all_de[ug_name]
+        all_de.pop(ug_name)
+        displaying_name = display_name(ug_name)
+        all_de[displaying_name] = rename
+    # pprint(list(all_de.keys()))
     # print(all_critical.to_string())
     # print(all_non_critical.to_string())
     # print(all_packages)
     # print(all_de.to_string())
-    return all_packages
+    return {'critical': all_critical, 'de': all_de, 'non_critical': all_non_critical,}
 
 
 # ── Commands ─────────────────────────────────────────────────────────────────
@@ -238,138 +261,136 @@ def cmd_sync(args: list[str] | None = None) -> None:
     upstream_groups = parse_yaml(yaml_text)
     print("done")
     data = load_data()
-    all_packages = data.get("root_packages")
-    if all_packages is None or not bool(all_packages):
-        saving = {'metadata': {"upstream_url": "https://raw.githubusercontent.com/CachyOS/cachyos-calamares/cachyos-dev/src/modules/netinstall/netinstall.yaml",
-                               'last_synced': '',
-                               'last_updated': ''},
-                  'root_packages': upstream_groups}
-        _refresh_last_synced(saving)
-        save_data(saving)
+    if data is None or not bool(data):
+        saving_template.update(upstream_groups)
+        _refresh_last_synced(saving_template)
+        save_data(saving_template)
     else:
-        upstream: dict[str, list[str]] = {}
-        for ug_name, ug_pkgs in upstream_groups.items():
-            upstream[ug_name] = ug_pkgs
+        for key in key_groups:
+            all_packages = data.get(key)
+            upstream: dict[str, list[str]] = {}
+            for ug_name, ug_pkgs in upstream_groups.items():
+                upstream[ug_name] = ug_pkgs
 
-        # Build display-name → upstream packages map for DE groups only
-        has_changes = False
-        removed_de: list[str] = []
-        for de_name in sorted(all_packages.keys()):
-            info = all_packages[de_name]
-            packages = info["packages"]
-            if isinstance(packages, list):
-                local_pkgs = set(info["packages"])
-                up_raw = (
-                    upstream.get(de_name).get('packages')
-                    or upstream.get(de_name).get('packages')
-                    or upstream_groups.get(de_name).get('packages')
-                )
+            # Build display-name → upstream packages map for DE groups only
+            has_changes = False
+            removed_de: list[str] = []
+            for de_name in sorted(all_packages.keys()):
+                info = all_packages[de_name]
+                packages = info["packages"]
+                if isinstance(packages, list):
+                    local_pkgs = set(info["packages"])
+                    up_raw = (
+                        upstream[key].get(de_name).get('packages')
+                        or upstream[key].get(de_name).get('packages')
+                        or upstream_groups[key].get(de_name).get('packages')
+                    )
 
-                if up_raw is None:
+                    if up_raw is None:
+                        has_changes = True
+                        removed_de.append(de_name)
+                        print(f"\n{bold(de_name)}: {red('removed from upstream')}")
+                        continue
+
+                    up_pkgs = set(up_raw)
+                    overrides = info.get("overrides", {})
+                    up_pkgs = (up_pkgs - set(overrides.get("remove", []))) | set(overrides.get("add", []))
+                    added = sorted(up_pkgs - local_pkgs)
+                    removed = sorted(local_pkgs - up_pkgs)
+
+                    if not added and not removed:
+                        continue
+
                     has_changes = True
-                    removed_de.append(de_name)
-                    print(f"\n{bold(de_name)}: {red('removed from upstream')}")
-                    continue
+                    print(f"\n{bold(de_name)}:")
+                    if added:
+                        for p in added:
+                            print(f"  {green('+')} {p}")
+                    if removed:
+                        for p in removed:
+                            print(f"  {red('-')} {p}")
 
-                up_pkgs = set(up_raw)
-                overrides = info.get("overrides", {})
-                up_pkgs = (up_pkgs - set(overrides.get("remove", []))) | set(overrides.get("add", []))
-                added = sorted(up_pkgs - local_pkgs)
-                removed = sorted(local_pkgs - up_pkgs)
-
-                if not added and not removed:
-                    continue
-
-                has_changes = True
-                print(f"\n{bold(de_name)}:")
-                if added:
-                    for p in added:
-                        print(f"  {green('+')} {p}")
-                if removed:
-                    for p in removed:
-                        print(f"  {red('-')} {p}")
-
-            if not has_changes:
-                print(f"\n{green('All DEs are up to date.')}")
-                if "--no-commit" in args:
+                if not has_changes:
+                    print(f"\n{green('All DEs are up to date.')}")
+                    if "--no-commit" in args:
+                        return
+                    _refresh_last_synced(data)
+                    save_data(data)
                     return
+                # Detect new DEs in upstream we don't track
+                tracked_upstream = set(k for k, v in all_packages.items())
+                new_des = sorted(
+                    ug for ug in DE_GROUPS
+                    if ug not in tracked_upstream and ug in upstream_groups[key]
+                )
+                # Also detect unknown groups that look like DEs
+                all_upstream = set(upstream_groups[key].keys())
+                potential_new = sorted(all_upstream)
+                for g in potential_new:
+                    # Only flag groups that actually have packages
+                    if upstream_groups[key].get(g).get('packages'):
+                        disp = g
+                        new_des.append(disp)
+                        # Temporarily add to upstream map so it can be added
+                        upstream[key][disp] = upstream_groups[key][g]
+
+                # Detect new DEs in upstream we don't track
+                tracked_upstream = set(k for k, v in all_packages.items())
+                new_des = sorted(
+                    ug for ug in DE_GROUPS
+                    if ug not in tracked_upstream and ug in upstream_groups[key]
+                )
+                # Also detect unknown groups that look like DEs
+                all_upstream = set(upstream_groups[key].keys())
+                potential_new = sorted(all_upstream)
+                for g in potential_new:
+                    # Only flag groups that actually have packages
+                    if upstream_groups[key].get(g).get('packages'):
+                        disp = g
+                        new_des.append(disp)
+                        # Temporarily add to upstream map so it can be added
+                        upstream[key][disp] = upstream_groups[g][key]
+                if new_des:
+                    print(f"\n{yellow('New DEs available upstream:')}")
+                    for de in new_des:
+                        cnt = len(upstream[key][de].get('packages'))
+                        print(f"  {cyan('+')} {de} ({cnt} packages)")
+
+                # if auto_yes:
+                #     answer = "y"
+                # else:
+                #     answer = input(f"\n{bold('Apply upstream updates?')} [y/N] ").strip().lower()
+                # if answer not in ("y", "yes"):
+                #     print("Cancelled.")
+                #     return
+
+                for de_name in list(all_packages.keys()):
+                    info = all_packages[de_name]
+                    up_pkgs = (
+                            upstream[key].get(de_name).get('packages')
+                            or upstream[key].get(de_name).get('packages')
+                            or upstream_groups[key].get(de_name).get('packages')
+                    )
+                    if up_pkgs is not None:
+                        overrides = info.get("overrides", {})
+                        up_pkgs = (set(up_pkgs) - set(overrides.get("remove", []))) | set(overrides.get("add", []))
+                        # print(ug_pkgs)
+                        info["packages"] = sorted(up_pkgs)
+
+                # Add new DEs
+                # for de_name in new_des:
+                #     up_name = upstream_name(de_name)
+                #     print(up_name)
+                #     print(upstream[de_name])
+                #     print(all_packages[de_name])
+                #     # all_packages[de_name] = {
+                #     #     "name": up_name,
+                #     #     "packages": sorted(upstream[de_name]),
+                #     # }
+
                 _refresh_last_synced(data)
                 save_data(data)
-                return
-            # Detect new DEs in upstream we don't track
-            tracked_upstream = set(k for k, v in all_packages.items())
-            new_des = sorted(
-                ug for ug in DE_GROUPS
-                if ug not in tracked_upstream and ug in upstream_groups
-            )
-            # Also detect unknown groups that look like DEs
-            all_upstream = set(upstream_groups.keys())
-            potential_new = sorted(all_upstream)
-            for g in potential_new:
-                # Only flag groups that actually have packages
-                if upstream_groups.get(g).get('packages'):
-                    disp = g
-                    new_des.append(disp)
-                    # Temporarily add to upstream map so it can be added
-                    upstream[disp] = upstream_groups[g]
-
-            # Detect new DEs in upstream we don't track
-            tracked_upstream = set(k for k, v in all_packages.items())
-            new_des = sorted(
-                ug for ug in DE_GROUPS
-                if ug not in tracked_upstream and ug in upstream_groups
-            )
-            # Also detect unknown groups that look like DEs
-            all_upstream = set(upstream_groups.keys())
-            potential_new = sorted(all_upstream)
-            for g in potential_new:
-                # Only flag groups that actually have packages
-                if upstream_groups.get(g).get('packages'):
-                    disp = g
-                    new_des.append(disp)
-                    # Temporarily add to upstream map so it can be added
-                    upstream[disp] = upstream_groups[g]
-            if new_des:
-                print(f"\n{yellow('New DEs available upstream:')}")
-                for de in new_des:
-                    cnt = len(upstream[de].get('packages'))
-                    print(f"  {cyan('+')} {de} ({cnt} packages)")
-
-            # if auto_yes:
-            #     answer = "y"
-            # else:
-            #     answer = input(f"\n{bold('Apply upstream updates?')} [y/N] ").strip().lower()
-            # if answer not in ("y", "yes"):
-            #     print("Cancelled.")
-            #     return
-
-            for de_name in list(all_packages.keys()):
-                info = all_packages[de_name]
-                up_pkgs = (
-                        upstream.get(de_name).get('packages')
-                        or upstream.get(de_name).get('packages')
-                        or upstream_groups.get(de_name).get('packages')
-                )
-                if up_pkgs is not None:
-                    overrides = info.get("overrides", {})
-                    up_pkgs = (set(up_pkgs) - set(overrides.get("remove", []))) | set(overrides.get("add", []))
-                    # print(ug_pkgs)
-                    info["packages"] = sorted(up_pkgs)
-
-            # Add new DEs
-            # for de_name in new_des:
-            #     up_name = upstream_name(de_name)
-            #     print(up_name)
-            #     print(upstream[de_name])
-            #     print(all_packages[de_name])
-            #     # all_packages[de_name] = {
-            #     #     "name": up_name,
-            #     #     "packages": sorted(upstream[de_name]),
-            #     # }
-
-            _refresh_last_synced(data)
-            save_data(data)
-            print(f"\n{green('Updated.')} Run '{bold('cachyos-de readme')}' to regenerate README.md.")
+                print(f"\n{green('Updated.')} Run '{bold('cachyos-de readme')}' to regenerate README.md.")
 
 cmd_sync()
 
