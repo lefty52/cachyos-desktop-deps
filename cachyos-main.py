@@ -157,6 +157,8 @@ def fetch_upstream() -> str | None:
 
 def df_to_idx_dict(df):
     new_df = pd.DataFrame(df)
+    new_df.sort_values('name', inplace=True)
+
     new_df.set_index('name', inplace=True)
     packages = new_df.to_dict(orient='index')
     return packages
@@ -180,15 +182,21 @@ def parse_yaml(text: str):
     filt_de = df['name'].isin(DE_GROUPS)
     filt_hh = df['platform'].isin(['handheld'])
     filt_critical = df['critical'] == True
+    filt_cachy_os_shell_configuration = df['name'] == 'CachyOS shell configuration'
+    all_critical = df.loc[~filt_de & ~filt_hh & filt_critical | filt_cachy_os_shell_configuration]
 
-    all_critical = df.loc[~filt_de & ~filt_hh & filt_critical]
+    filt_selected = all_critical['selected'] == False
+    selected = all_critical.loc[filt_selected]
+    all_critical.drop(selected.index, inplace=True)
+
     all_critical = df_to_idx_dict(all_critical)
 
-    all_non_critical = df.loc[~filt_critical]
+    all_non_critical = df.loc[~filt_critical | filt_selected]
     all_non_critical = df_to_idx_dict(all_non_critical)
 
     all_de = df.loc[filt_de]
     all_de = df_to_idx_dict(all_de)
+    # pprint(all_de)
 
     for ug_name, local_name in DE_DISPLAY_NAMES.items():
         rename = all_de[ug_name]
@@ -200,6 +208,8 @@ def parse_yaml(text: str):
     # print(all_non_critical.to_string())
     # print(all_packages)
     # print(all_de.to_string())
+    all_de = dict(sorted(all_de.items()))
+
     return {'critical': all_critical, 'de': all_de, 'non_critical': all_non_critical,}
 
 
