@@ -1,7 +1,7 @@
 {
   "metadata": {
     "upstream_url": "https://raw.githubusercontent.com/CachyOS/cachyos-calamares/cachyos-dev/src/modules/netinstall/netinstall.yaml",
-    "last_synced": "2026-12-11T20:59:25.605163",
+    "last_synced": "2026-12-13T22:22:45.331238",
     "last_updated": ""
   },
   "critical": {
@@ -255,7 +255,7 @@
     }
   },
   "de": {
-    "Budgie": {
+    "Budgie-Desktop": {
       "description": "Budgie - an independent, familiar, and modern desktop.",
       "hidden": false,
       "selected": false,
@@ -351,7 +351,7 @@
       "subgroups": "N/A",
       "expanded": "N/A"
     },
-    "GNOME": {
+    "GNOME-Desktop": {
       "description": "GNOME desktop environment - designed to put you in control and get things done.",
       "hidden": false,
       "selected": false,
@@ -418,7 +418,7 @@
       "subgroups": "N/A",
       "expanded": false
     },
-    "KDE Plasma": {
+    "KDE-Desktop": {
       "description": "KDE-Plasma Desktop - Simple by default, powerful when needed.",
       "hidden": false,
       "selected": false,
@@ -472,7 +472,7 @@
       "subgroups": "N/A",
       "expanded": "N/A"
     },
-    "LXDE": {
+    "LXDE-Desktop": {
       "description": "The Lightweight Desktop Environment.",
       "hidden": false,
       "selected": false,
@@ -508,7 +508,7 @@
       "subgroups": "N/A",
       "expanded": "N/A"
     },
-    "LXQT": {
+    "LXQT-Desktop": {
       "description": "The Lightweight Qt Desktop Environment.",
       "hidden": false,
       "selected": false,
@@ -541,7 +541,7 @@
       "subgroups": "N/A",
       "expanded": "N/A"
     },
-    "MATE": {
+    "MATE-Desktop": {
       "description": "MATE Desktop - the continuation of GNOME 2",
       "hidden": false,
       "selected": false,
@@ -780,7 +780,7 @@
       "subgroups": "N/A",
       "expanded": "N/A"
     },
-    "i3wm": {
+    "i3-Window-Manager": {
       "description": "i3 tiling window manager, primarily targeted at developers and advanced users.",
       "hidden": false,
       "selected": false,
