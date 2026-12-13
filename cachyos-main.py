@@ -198,17 +198,17 @@ def parse_yaml(text: str):
     all_de = df_to_idx_dict(all_de)
     # pprint(all_de)
 
-    for ug_name, local_name in DE_DISPLAY_NAMES.items():
-        rename = all_de[ug_name]
-        all_de.pop(ug_name)
-        displaying_name = display_name(ug_name)
-        all_de[displaying_name] = rename
-    # pprint(list(all_de.keys()))
-    # print(all_critical.to_string())
-    # print(all_non_critical.to_string())
-    # print(all_packages)
-    # print(all_de.to_string())
-    all_de = dict(sorted(all_de.items()))
+    # for ug_name, local_name in DE_DISPLAY_NAMES.items():
+    #     rename = all_de[ug_name]
+    #     all_de.pop(ug_name)
+    #     displaying_name = display_name(ug_name)
+    #     all_de[displaying_name] = rename
+    # # pprint(list(all_de.keys()))
+    # # print(all_critical.to_string())
+    # # print(all_non_critical.to_string())
+    # # print(all_packages)
+    # # print(all_de.to_string())
+    # all_de = dict(sorted(all_de.items()))
 
     return {'critical': all_critical, 'de': all_de, 'non_critical': all_non_critical,}
 
